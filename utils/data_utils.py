@@ -9,7 +9,9 @@ import numpy as np
 from torch.utils.data import Dataset
 
 from utils.utils import gravity_align
-
+from torchvision.transforms import Normalize
+import torch
+from torch.nn import functional as F
 
 class TrajDataset(Dataset):
     def __init__(
@@ -198,6 +200,7 @@ class GridSeqDataset(Dataset):
         pitch=0,
         start_scene=None,
         end_scene=None,
+        net_type=None,
     ):
         super().__init__()
         self.dataset_dir = dataset_dir
@@ -215,6 +218,7 @@ class GridSeqDataset(Dataset):
         self.gt_pose = []
         self.rgbs = []
         self.load_scene_start_idx_and_depths_and_poses()
+        self.net_type = net_type
         if start_scene is None:
             self.N = self.scene_start_idx[-1]
         else:
@@ -393,23 +397,93 @@ class GridSeqDataset(Dataset):
                 # crop
                 src_img[l, :, :, :][src_mask[l, :, :] == 0, :] = 0
         else:
-            # normalize => crop
-            # normailize
-            ref_img = cv2.cvtColor(ref_img, cv2.COLOR_BGR2RGB) / 255.0
-            ref_img -= (0.485, 0.456, 0.406)
-            ref_img /= (0.229, 0.224, 0.225)
+            if self.net_type == "res50dif" or self.net_type == "res50dif_mulgpu":
+                normalizer = Normalize(mean=[0.485, 0.456, 0.406], std=[0.229, 0.224, 0.225])
 
-            # source
-            for l in range(self.L):
-                # normalize => crop
-                # normailize
-                src_img[l, :, :, :] = (
-                    cv2.cvtColor(src_img[l, :, :, :], cv2.COLOR_BGR2RGB) / 255.0
-                )
-                src_img[l, :, :, :] -= (0.485, 0.456, 0.406)
-                src_img[l, :, :, :] /= (0.229, 0.224, 0.225)
+                ref_img_rgb = cv2.cvtColor(ref_img, cv2.COLOR_BGR2RGB)
+                ref_img_tensor = torch.from_numpy(ref_img_rgb.astype(np.float32)).permute(2, 0, 1) / 255.0
+                ref_img_norm_tensor = normalizer(ref_img_tensor)
+                ref_img = ref_img_norm_tensor.permute(1, 2, 0).numpy()
 
-        # from H,W,C to C,H,W
+                src_img_list_norm = []
+                for l in range(self.L):
+                    src_img_l_rgb = cv2.cvtColor(src_img[l], cv2.COLOR_BGR2RGB)
+                    src_img_l_tensor = torch.from_numpy(src_img_l_rgb.astype(np.float32)).permute(2, 0, 1) / 255.0
+                    src_img_l_norm_tensor = normalizer(src_img_l_tensor)
+                    src_img_list_norm.append(src_img_l_norm_tensor.permute(1, 2, 0).numpy())
+                
+                src_img = np.stack(src_img_list_norm, axis=0).astype(np.float32)
+
+            elif self.net_type == "dinodif":
+                # 适配自 batch_image_transform 的逻辑
+                input_size = 518 # 来自你的函数默认值
+                normalizer = Normalize(mean=[0.485, 0.456, 0.406], std=[0.229, 0.224, 0.225])
+                # --- 处理 ref_img ---
+                H, W, _ = ref_img.shape
+                ref_img_rgb = cv2.cvtColor(ref_img, cv2.COLOR_BGR2RGB)
+                ref_img_tensor = torch.from_numpy(ref_img_rgb.astype(np.float32)).permute(2, 0, 1) / 255.0
+                scale = input_size / min(H, W)
+                new_H, new_W = int(round(H * scale)), int(round(W * scale))
+                new_H = (new_H + 13) // 14 * 14
+                new_W = (new_W + 13) // 14 * 14
+                # (为 F.interpolate 增加和删除 batch 维度)
+                ref_img_resized = F.interpolate(ref_img_tensor.unsqueeze(0), size=(new_H, new_W), mode='bicubic', align_corners=False).squeeze(0)
+                ref_img_norm_tensor = normalizer(ref_img_resized)
+                ref_img = ref_img_norm_tensor.permute(1, 2, 0).numpy()
+                # --- 处理 src_img ---
+                src_img_list_norm = []
+                for l in range(self.L):
+                    src_img_l_rgb = cv2.cvtColor(src_img[l], cv2.COLOR_BGR2RGB)
+                    src_img_l_tensor = torch.from_numpy(src_img_l_rgb.astype(np.float32)).permute(2, 0, 1) / 255.0
+                    
+                    src_img_l_resized = F.interpolate(src_img_l_tensor.unsqueeze(0), size=(new_H, new_W), mode='bicubic', align_corners=False).squeeze(0)
+                    src_img_l_norm_tensor = normalizer(src_img_l_resized)
+                    src_img_list_norm.append(src_img_l_norm_tensor.permute(1, 2, 0).numpy())
+                src_img = np.stack(src_img_list_norm, axis=0).astype(np.float32)
+
+            elif self.net_type == "dino_pro" or self.net_type == 'unloc':
+                # 1. 定义 dino_pro 的常量
+                new_H = 420
+                new_W = 560
+                normalizer = Normalize(mean=[0.485, 0.456, 0.406], std=[0.229, 0.224, 0.225])
+
+                # --- 2. 处理 ref_img (同 dinodif 逻辑) ---
+                ref_img_rgb = cv2.cvtColor(ref_img, cv2.COLOR_BGR2RGB)
+                ref_img_tensor = torch.from_numpy(ref_img_rgb.astype(np.float32)).permute(2, 0, 1) / 255.0
+                
+                # (使用 F.interpolate 调整到固定的 420x560)
+                ref_img_resized = F.interpolate(ref_img_tensor.unsqueeze(0), size=(new_H, new_W), mode='bicubic', align_corners=False).squeeze(0)
+                ref_img_norm_tensor = normalizer(ref_img_resized)
+                ref_img = ref_img_norm_tensor.permute(1, 2, 0).numpy()
+
+                # --- 3. 处理 src_img (同 dinodif 逻辑) ---
+                src_img_list_norm = []
+                for l in range(self.L):
+                    src_img_l_rgb = cv2.cvtColor(src_img[l], cv2.COLOR_BGR2RGB)
+                    src_img_l_tensor = torch.from_numpy(src_img_l_rgb.astype(np.float32)).permute(2, 0, 1) / 255.0
+                    
+                    # (使用 F.interpolate 调整到固定的 420x560)
+                    src_img_l_resized = F.interpolate(src_img_l_tensor.unsqueeze(0), size=(new_H, new_W), mode='bicubic', align_corners=False).squeeze(0)
+                    src_img_l_norm_tensor = normalizer(src_img_l_resized)
+                    src_img_list_norm.append(src_img_l_norm_tensor.permute(1, 2, 0).numpy())
+                
+                src_img = np.stack(src_img_list_norm, axis=0).astype(np.float32)
+            
+            
+            else:
+                # 默认的 ImageNet 归一化 (不缩放)
+                ref_img = cv2.cvtColor(ref_img, cv2.COLOR_BGR2RGB) / 255.0
+                ref_img -= (0.485, 0.456, 0.406)
+                ref_img /= (0.229, 0.224, 0.225)
+
+                for l in range(self.L):
+                    src_img[l, :, :, :] = (
+                        cv2.cvtColor(src_img[l, :, :, :], cv2.COLOR_BGR2RGB) / 255.0
+                    )
+                    src_img[l, :, :, :] -= (0.485, 0.456, 0.406)
+                    src_img[l, :, :, :] /= (0.229, 0.224, 0.225)
+
+        # from H,W,C to C,H,W (这部分保持不变)
         ref_img = np.transpose(ref_img, (2, 0, 1)).astype(np.float32)
         src_img = np.transpose(src_img, (0, 3, 1, 2)).astype(np.float32)
         data_dict["ref_img"] = ref_img

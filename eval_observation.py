@@ -9,35 +9,74 @@ from attrdict import AttrDict
 from modules.comp.comp_d_net_pl import *
 from modules.mono.depth_net_pl import *
 from modules.mv.mv_depth_net_pl import *
+from modules.res50dif.res50dif import *
+# from modules.res50dif.train_utils import *
+import modules.res50dif.train_utils as res50dif_train_utils
+# import modules.dinodif.train_utils as dinodif_train_utils
+
+# from modules.dinodif.dinodif import DinoDif
+# from modules.dino_pro.dino_pro import DinoPro
+# import modules.dino_pro.train_utils as dinopro_train_utils
+
+
+from modules.mono.depth_net import *
 from utils.data_utils import *
 from utils.localization_utils import *
 
+from diffusion_policy.diffusion_policy.model.diffusion.conditional_unet1d import ConditionalUnet1D
+from diffusers.schedulers.scheduling_ddpm import DDPMScheduler
+from torchvision.transforms import Normalize
+# from modules.res50dif_mulgpu.lightning_module import FlonaLightningModule
+# from modules.dino_pro_mul_gpu.lightning_module import FlonaLightningModule as DinoProLightningModule
+from modules.unloc.lightning_module import FlonaLightningModule as UnlocLightningModule
+
+
+# F3DiF configuration
+ENCODING_SIZE = 128
+DOWN_DIMS = [64, 128, 256]
+COND_PREDICT_SCALE = False
+NUM_DIFFUSION_ITERS = 14
+    
+res50dif_pth_file = "cbl_res50_continue_ema_64.pth"
+# res50dif_pth_file = "cbl_train_ema_45.pth"
+dino_pth_file = "dinodif_noaux_ema_18.pth"
+f3loc_pth_file = "f3loc_ema_39.pth"
+dino_pro_pth_file = "dino_epoch=31-val_action_loss=0.30.ckpt"
+res50dif_mulgpu_pth_file = "epoch=173-val_action_loss=0.22.ckpt"
+unloc_pth_file = 'unloc_epoch=25-val_action_loss=0.29.ckpt'
 
 def evaluate_observation():
     parser = argparse.ArgumentParser(description="Observation evaluation.")
     parser.add_argument(
         "--net_type",
         type=str,
-        default="comp",
+        default="unloc",
         choices=[
             "d",
             "mvd",
             "comp",
             "comp_s",
+            "f3dif",
+            'res50dif',
+            'dinodif',
+            'f3loc',
+            'dino_pro'
+            'res50dif_mulgpu'
+            'unloc'
         ],  # d: monocualr, mvd: multi-view, comp: learned complementary, comp_s: hard threshold complementary
         help="type of the network to evaluate. d: monocualr, mvd: multi-view, comp: learned complementary, comp_s: hard threshold complementary",
     )
     parser.add_argument(
         "--dataset",
         type=str,
-        default="gibson_g",
+        default="gibson_f",
         choices=["gibson_f", "gibson_g"],
         help="dataset to evaluate on",
     )
     parser.add_argument(
         "--dataset_path",
         type=str,
-        default="./data/Gibson Floorplan Localization Dataset",
+        default="./datasets/",
         help="path of the dataset",
     )
     parser.add_argument(
@@ -73,7 +112,8 @@ def evaluate_observation():
     log_dir = args.ckpt_path
     desdf_path = os.path.join(args.dataset_path, "desdf")
 
-    if net_type == "d":
+    
+    if net_type == "d" or net_type == "f3dif" or net_type == "res50dif" or net_type == "dinodif" or net_type == "f3loc" or net_type == "dino_pro" == 'unloc':
         depth_suffix = "depth40"
     else:
         depth_suffix = "depth160"
@@ -91,6 +131,7 @@ def evaluate_observation():
         add_rp=add_rp,
         roll=roll,
         pitch=pitch,
+        net_type=net_type,
     )
 
     # create model
@@ -124,7 +165,117 @@ def evaluate_observation():
             use_pred=True,
         ).to(device)
         comp_net.eval()  # this is needed to disable batchnorm
-
+    # if net_type == "f3dif":
+    #     noise_pred_net = ConditionalUnet1D(
+    #     input_dim=1,
+    #     global_cond_dim=ENCODING_SIZE,    # +6
+    #     down_dims=DOWN_DIMS,
+    #     cond_predict_scale=COND_PREDICT_SCALE,
+    #     )
+    #     noise_scheduler = DDPMScheduler(
+    #     num_train_timesteps=NUM_DIFFUSION_ITERS,
+    #     beta_schedule='squaredcos_cap_v2',
+    #     clip_sample=True,
+    #     prediction_type='epsilon'
+    #  )
+    #     f3dif_net = f3dif(noise_pred_net=noise_pred_net)
+    #     f3dif_net = f3dif_net.to(device)
+    #     # load checkpoint
+    #     f3dif_pth = torch.load(os.path.join(log_dir, "f3dif_ema_18.pth"), map_location=device)
+    #     f3dif_net.load_state_dict(f3dif_pth)
+    #     f3dif_net.eval()
+    if net_type == "res50dif":
+        noise_pred_net = ConditionalUnet1D(
+        input_dim=1,
+        global_cond_dim=ENCODING_SIZE,    # +6
+        down_dims=DOWN_DIMS,
+        cond_predict_scale=COND_PREDICT_SCALE,
+        )
+        noise_scheduler = DDPMScheduler(
+        num_train_timesteps=NUM_DIFFUSION_ITERS,
+        beta_schedule='squaredcos_cap_v2',
+        clip_sample=True,
+        prediction_type='epsilon'
+        )
+        res50dif = Res50dif(noise_pred_net=noise_pred_net)
+        res50dif = res50dif.to(device)
+        res50dif_pth = torch.load(os.path.join(log_dir, res50dif_pth_file), map_location=device)
+        res50dif.load_state_dict(res50dif_pth)
+        res50dif.eval()
+    if net_type == "res50dif_mulgpu":
+        checkpoint_path = os.path.join(log_dir, res50dif_mulgpu_pth_file)
+        noise_scheduler = DDPMScheduler(
+        num_train_timesteps=NUM_DIFFUSION_ITERS,
+        beta_schedule='squaredcos_cap_v2',
+        clip_sample=True,
+        prediction_type='epsilon'
+        )
+        lightning_module = FlonaLightningModule.load_from_checkpoint(
+            checkpoint_path=checkpoint_path,
+            map_location=device,
+            noise_scheduler=noise_scheduler,
+            image_log_freq=0
+        )
+        res50dif_mulgpu = lightning_module.model
+        noise_scheduler = lightning_module.noise_scheduler
+        res50dif_mulgpu.eval()
+    if net_type == "dinodif":
+        noise_pred_net  = ConditionalUnet1D(
+        input_dim=1,
+        global_cond_dim=ENCODING_SIZE,    # +6
+        down_dims=DOWN_DIMS,
+        cond_predict_scale=COND_PREDICT_SCALE,
+        )
+        noise_scheduler = DDPMScheduler(
+        num_train_timesteps=NUM_DIFFUSION_ITERS,
+        beta_schedule='squaredcos_cap_v2',
+        clip_sample=True,
+        prediction_type='epsilon'
+        )
+        dinodif = DinoDif(noise_pred_net=noise_pred_net)
+        dinodif = dinodif.to(device)
+        dinodif_pth = torch.load(os.path.join(log_dir, dino_pth_file), map_location=device)
+        dinodif.load_state_dict(dinodif_pth)
+        dinodif.eval()
+    if net_type == "f3loc":
+        dpt_net = depth_net(d_min=0.1, d_max=20, d_hyp=-0.2, D=128).to(device)
+        dpt_net.load_state_dict(torch.load(os.path.join(log_dir, f3loc_pth_file), map_location=device))
+        dpt_net.eval()
+    if net_type == "dino_pro":
+        checkpoint_path = os.path.join(log_dir, dino_pro_pth_file)
+        noise_scheduler = DDPMScheduler(
+        num_train_timesteps=NUM_DIFFUSION_ITERS,
+        beta_schedule='squaredcos_cap_v2',
+        clip_sample=True,
+        prediction_type='epsilon'
+        )
+        lightning_module = DinoProLightningModule.load_from_checkpoint(
+            checkpoint_path=checkpoint_path,
+            map_location=device,
+            noise_scheduler=noise_scheduler,
+            image_log_freq=0
+        )
+        dino_pro = lightning_module.model
+        noise_scheduler = lightning_module.noise_scheduler
+        dino_pro.eval()
+        
+    if net_type == "unloc":
+        checkpoint_path = os.path.join(log_dir, unloc_pth_file)
+        noise_scheduler = DDPMScheduler(
+        num_train_timesteps=NUM_DIFFUSION_ITERS,
+        beta_schedule='squaredcos_cap_v2',
+        clip_sample=True,
+        prediction_type='epsilon'
+        )
+        lightning_module = UnlocLightningModule.load_from_checkpoint(
+            checkpoint_path=checkpoint_path,
+            map_location=device,
+            noise_scheduler=noise_scheduler,
+            image_log_freq=0
+        )
+        dino_pro = lightning_module.model
+        noise_scheduler = lightning_module.noise_scheduler
+        dino_pro.eval()
     # =====================
     # ==== EVALUATION =====
     # =====================
@@ -136,7 +287,7 @@ def evaluate_observation():
         desdfs[scene] = np.load(
             os.path.join(desdf_path, scene, "desdf.npy"), allow_pickle=True
         ).item()
-        desdfs[scene]["desdf"][desdfs[scene]["desdf"] > 10] = 10  # truncate
+        desdfs[scene]["desdf"][desdfs[scene]["desdf"] > 20] = 20  # truncate
 
     # get the ground truth poses
     print("load poses and maps ...")
@@ -243,14 +394,68 @@ def evaluate_observation():
         elif net_type == "comp":
             pred_dict = comp_net.comp_d_net(data)
             pred_depths = pred_dict["d_comp"].squeeze(0).detach().cpu().numpy()
+        # elif net_type == "f3dif":
+        #     obs_tensor = ref_img_torch
+        #     num_samples = 1
+        #     model_output_dict = model_output(f3dif_net, noise_scheduler, obs_tensor, 40, num_samples, device)
+        #     pred_depths = model_output_dict['actions'].squeeze(0).detach().cpu().numpy()
+        #     pred_depths = pred_depths.squeeze()
+        #     pass
+        elif net_type == "res50dif":
+            obs_tensor = ref_img_torch
+            num_samples = 32
+            # normalizer = Normalize(mean=[0.485, 0.456, 0.406], std=[0.229, 0.224, 0.225])
+            # normalized_batch = normalizer(obs_tensor)
+            model_output_dict = res50dif_train_utils.model_output(res50dif, noise_scheduler, obs_tensor, 40, num_samples, device)
+            pred_depths = model_output_dict['actions'].mean(dim=0).detach().cpu().numpy()
+            pred_depths = pred_depths.squeeze()
+        elif net_type == "res50dif_mulgpu":
+            obs_tensor = ref_img_torch
+            num_samples = 32
+            model_output_dict = res50dif_train_utils.model_output(res50dif_mulgpu, noise_scheduler, obs_tensor, 40, num_samples, device)
+            pred_depths = model_output_dict['actions'].mean(dim=0).detach().cpu().numpy()
+            pred_depths = pred_depths.squeeze()
+        elif net_type == "dinodif":
+            obs_tensor = ref_img_torch
+            num_samples = 32
+            model_output_dict = dinodif_train_utils.model_output(dinodif, noise_scheduler, obs_tensor, 40, num_samples, device)
+            pred_depths = model_output_dict['actions'].mean(dim=0).detach().cpu().numpy()
+            pred_depths = pred_depths.squeeze()
+        elif net_type == "f3loc":
+            pred_depths, attn_2d, prob = dpt_net(ref_img_torch)
+            pred_depths = pred_depths.squeeze(0).detach().cpu().numpy()
+        elif net_type == "dino_pro":
+            obs_tensor = ref_img_torch
+            num_samples = 32
+            model_output_dict = lightning_module.model_output(dino_pro, noise_scheduler, obs_tensor, 40, num_samples, device)
+            pred_depths = model_output_dict['actions'].mean(dim=0).detach().cpu().numpy()
+            pred_depths = pred_depths.squeeze()
+        elif net_type == "unloc":
+            obs_tensor = ref_img_torch
+            num_samples = 32
+            model_output_dict = lightning_module.model_output(dino_pro, noise_scheduler, obs_tensor, 40, num_samples, device)
+            pred_depths = model_output_dict['d'].detach().cpu().numpy().squeeze()     
+            b = model_output_dict['b'].detach().cpu().numpy().squeeze()     
+        
 
-        pred_rays = get_ray_from_depth(pred_depths)
-        pred_rays = torch.tensor(pred_rays, device="cpu")
 
+        # print(pred_rays.shape, pred_depths.shape, desdf["desdf"].shape)
         # localize with the desdf using the prediction
-        prob_vol_pred, prob_dist_pred, orientations_pred, pose_pred = localize(
-            torch.tensor(desdf["desdf"]), pred_rays
-        )
+        if net_type == 'unloc':
+            pred_rays_11, b_11 = get_ray_from_depth_unloc(pred_depths, b, V=11)
+            pred_rays_11 = torch.tensor(pred_rays_11, device="cpu")
+            b_11 = torch.tensor(b_11, device="cpu")
+            
+            prob_vol_pred, prob_dist_pred, orientations_pred, pose_pred = localize_unloc(
+                torch.tensor(desdf["desdf"]), pred_rays_11, b_11,
+            )
+        else:
+            pred_rays = get_ray_from_depth(pred_depths)
+            pred_rays = torch.tensor(pred_rays, device="cpu")
+            
+            prob_vol_pred, prob_dist_pred, orientations_pred, pose_pred = localize(
+                torch.tensor(desdf["desdf"]), pred_rays
+            )
 
         # calculate accuracy
         acc = np.linalg.norm(pose_pred[:2] - gt_pose_desdf[:2], 2.0) * 0.1

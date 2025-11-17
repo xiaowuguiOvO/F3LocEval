@@ -85,7 +85,7 @@ class depth_feature_res(nn.Module):
         self.k_proj = nn.Linear(160, 128, bias=False)
         self.v_proj = nn.Linear(160, 128, bias=False)
         self.attn = Attention()
-
+        
     def forward(self, x, mask=None):
         x = self.resnet(x)["feat"]  # (N, 1024, fH, fW)
         x = self.conv(x)  # (N, 32, fH, fW)

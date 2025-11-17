@@ -48,19 +48,20 @@ if __name__ == "__main__":
     This is just an example
     """
     # map path
-    map_path = os.path.join("./data", "map.png")
+    map_path = os.path.join("./data/gibson_g/Spencerville", "map.png")
 
     occ = cv2.imread(map_path)[:, :, 0]
     desdf = {}
-
+    
     # ray cast desdf
     desdf["desdf"] = raycast_desdf(
         occ, orn_slice=36, max_dist=15, original_resolution=0.1, resolution=0.1
     )
 
+    
     # save desdf
     scene_dir = os.path.join("./data", "scene_name")
     if not os.path.exists(scene_dir):
         os.mkdir(scene_dir)
-    save_path = os.path.join(scene_dir, "desdf.npy")
+    save_path = os.path.join(scene_dir, "desdf_gen.npy")
     np.save(save_path, desdf)

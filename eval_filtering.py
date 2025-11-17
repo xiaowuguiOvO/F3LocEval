@@ -12,28 +12,39 @@ from torch.utils.data import DataLoader
 from modules.comp.comp_d_net_pl import *
 from modules.mono.depth_net_pl import *
 from modules.mv.mv_depth_net_pl import *
+from modules.f3dif.f3dif import *
+from modules.f3dif.train_utils import *
 from utils.data_utils import *
 from utils.localization_utils import *
 
+from diffusion_policy.diffusion_policy.model.diffusion.conditional_unet1d import ConditionalUnet1D
+from diffusers.schedulers.scheduling_ddpm import DDPMScheduler
+
+# F3DiF configuration
+ENCODING_SIZE = 128
+DOWN_DIMS = [64, 128, 256]
+COND_PREDICT_SCALE = False
+NUM_DIFFUSION_ITERS = 100
 
 def evaluate_filtering():
     parser = argparse.ArgumentParser(description="Observation evaluation.")
     parser.add_argument(
         "--net_type",
         type=str,
-        default="comp",
+        default="f3dif",
         choices=[
             "d",
             "mvd",
             "comp",
             "comp_s",
+            "f3dif",
         ],  # d: monocualr, mvd: multi-view, comp: learned complementary, comp_s: hard threshold complementary
         help="type of the network to evaluate. d: monocualr, mvd: multi-view, comp: learned complementary, comp_s: hard threshold complementary",
     )
     parser.add_argument(
         "--dataset_path",
         type=str,
-        default="./data/Gibson Floorplan Localization Dataset",
+        default="./data/",
         help="path of the dataset",
     )
     parser.add_argument(
@@ -42,7 +53,7 @@ def evaluate_filtering():
     parser.add_argument(
         "--evol_path",
         type=str,
-        default=None,
+        default='eval_log',
         help="path to save the tracking evolution figures",
     )
     parser.add_argument(
@@ -130,7 +141,26 @@ def evaluate_filtering():
             use_pred=True,
         ).to(device)
         comp_net.eval()  # this is needed to disable batchnorm
-
+    if net_type == "f3dif":
+        noise_pred_net = ConditionalUnet1D(
+        input_dim=1,
+        global_cond_dim=ENCODING_SIZE,    # +6
+        down_dims=DOWN_DIMS,
+        cond_predict_scale=COND_PREDICT_SCALE,
+        )
+        noise_scheduler = DDPMScheduler(
+        num_train_timesteps=NUM_DIFFUSION_ITERS,
+        beta_schedule='squaredcos_cap_v2',
+        clip_sample=True,
+        prediction_type='epsilon'
+     )
+        f3dif_net = f3dif(noise_pred_net=noise_pred_net)
+        f3dif_net = f3dif_net.to(device)
+        # load checkpoint
+        f3dif_pth = torch.load(os.path.join(log_dir, "f3dif_ema_18.pth"), map_location=device)
+        f3dif_net.load_state_dict(f3dif_pth)
+        f3dif_net.eval()
+        
     # get desdf for the scene
     print("load desdf ...")
     desdfs = {}
@@ -242,7 +272,7 @@ def evaluate_filtering():
                         "src_mask": None,  # no masks because the dataset has zero roll pitch
                     }
                 )
-            if net_type == "d" or net_type == "comp_s":
+            if net_type == "d" or net_type == "comp_s" or net_type:
                 input_dict.update(
                     {
                         "img": imgs[:, t + L, :, :, :],
@@ -279,9 +309,16 @@ def evaluate_filtering():
             elif net_type == "comp":
                 pred_dict = comp_net.comp_d_net(input_dict)
                 pred_depths = pred_dict["d_comp"]
-
+            elif net_type == "f3dif":
+                obs_tensor = input_dict["img"]
+                num_samples = 1
+                model_output_dict = model_output(f3dif_net, noise_scheduler, obs_tensor, 40, num_samples, device)
+                pred_depths = model_output_dict['actions']
+                
             pred_depths = pred_depths.squeeze(0).detach().cpu().numpy()
 
+            if net_type == "f3dif":
+                pred_depths = pred_depths.squeeze() # (40, 1) -> (40,)
             # get rays from depth
             pred_rays = get_ray_from_depth(pred_depths)
             pred_rays = torch.tensor(pred_rays, device=device)

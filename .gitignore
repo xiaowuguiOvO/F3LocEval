@@ -46,3 +46,9 @@ desktop.ini
 
 # data
 data/
+logs/
+checkpoints/
+datasets
+datasets/
+eval_log/
+demo_output/
