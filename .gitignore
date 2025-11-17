@@ -52,3 +52,4 @@ datasets
 datasets/
 eval_log/
 demo_output/
+diffusion_policy/
